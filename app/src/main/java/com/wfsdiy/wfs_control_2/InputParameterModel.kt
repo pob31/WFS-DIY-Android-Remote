@@ -466,9 +466,9 @@ object InputParameterDefinitions {
             uiType = UIComponentType.DROPDOWN,
             dataType = ParameterType.INT,
             minValue = 1f,
-            maxValue = 32f,
-            enumValues = (1..32).map { it.toString() },
-            note = "Tracking marker ID to follow (1-32, the desktop's inputTrackingIDMax)",
+            maxValue = 64f,
+            enumValues = (1..64).map { it.toString() },
+            note = "Tracking marker ID to follow (1-64, the desktop's inputTrackingIDMax)",
             locKey = "inputs.labels.trackingId"
         ),
         InputParameterDefinition(

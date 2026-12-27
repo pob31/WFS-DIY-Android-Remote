@@ -1804,7 +1804,7 @@ private fun RenderInputSection(
                 color = Color.White,
                 modifier = Modifier.padding(end = 6.dp)
             )
-            val trackingIDOptions = (1..32).map { it.toString() }   // inputTrackingIDMax on the desktop
+            val trackingIDOptions = (1..64).map { it.toString() }   // inputTrackingIDMax on the desktop
             ParameterDropdown(
                 label = "",
                 selectedIndex = trackingIDIndex,

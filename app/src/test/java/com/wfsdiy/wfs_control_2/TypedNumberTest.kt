@@ -52,9 +52,9 @@ class TypedNumberTest {
     }
 
     @Test
-    fun trackingIdsStopAtTheDesktopsThirtyTwo() {
+    fun trackingIdsStopAtTheDesktopsSixtyFour() {
         val definition = InputParameterDefinitions.parametersByVariableName["trackingID"]!!
-        assertEquals(32f, definition.maxValue, 0f)
-        assertEquals((1..32).map { it.toString() }, definition.enumValues)
+        assertEquals(64f, definition.maxValue, 0f)
+        assertEquals((1..64).map { it.toString() }, definition.enumValues)
     }
 }
