@@ -120,6 +120,41 @@ fun Float.toBytesBigEndian(): ByteArray {
     return this.toBits().toBytesBigEndian()
 }
 
+/**
+ * Which processor a datagram is for. The tablet knows one processor today, so both
+ * mean the same. With a backup processor beside the main one (wire W3 of
+ * Documentation/redundancy-plan.md in the WFS-DIY repository) everything goes to
+ * every processor, except the answers of the handshake, which go to the one that
+ * asked: it checks the sequence number against its own.
+ */
+enum class OscTarget { EVERY_PROCESSOR, PROCESSOR_THAT_ASKED }
+
+/**
+ * The one place a datagram leaves this tablet from: every sender below builds its
+ * packet and hands it over. Returns false, having sent nothing, while the IP
+ * Address or the Outgoing Port of the settings is not valid. The settings are read
+ * at each send, so a saved address applies at once. Call it off the main thread.
+ */
+fun sendOscPacket(
+    context: Context,
+    oscPacketBytes: ByteArray,
+    @Suppress("UNUSED_PARAMETER") target: OscTarget = OscTarget.EVERY_PROCESSOR
+): Boolean {
+    val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
+    val outgoingPort = outgoingPortStr.toIntOrNull()
+    if (outgoingPort == null || !isValidPort(outgoingPortStr)) return false
+    if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) return false
+    sendOscPacketTo(oscPacketBytes, ipAddressStr, outgoingPort)
+    return true
+}
+
+/** One datagram to one address, from a socket of its own. */
+fun sendOscPacketTo(oscPacketBytes: ByteArray, ipAddress: String, port: Int) {
+    DatagramSocket().use { socket ->
+        socket.send(DatagramPacket(oscPacketBytes, oscPacketBytes.size, InetAddress.getByName(ipAddress), port))
+    }
+}
+
 fun sendOscPosition(context: Context, markerId: Int, x: Float, y: Float, isCluster: Boolean = false) {
     val throttleKey = OscThrottleManager.markerPositionKey(markerId, isCluster)
 
@@ -134,14 +169,6 @@ fun sendOscPosition(context: Context, markerId: Int, x: Float, y: Float, isClust
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
             val (canvasWidth, canvasHeight) = CanvasDimensions.getCurrentDimensions()
             val markerRadius = CanvasDimensions.getCurrentMarkerRadius()
             // Map 0.0-1.0 range to effective drawing area (canvas minus marker diameter)
@@ -156,11 +183,7 @@ fun sendOscPosition(context: Context, markerId: Int, x: Float, y: Float, isClust
             val normalizedXBytes = normalizedX.toBytesBigEndian()
             val normalizedYBytes = normalizedY.toBytesBigEndian()
             val oscPacketBytes = addressPatternBytes + typeTagBytes + markerIdBytes + normalizedXBytes + normalizedYBytes
-            DatagramSocket().use { socket ->
-                val address = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, address, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             // After successful send, check if there's a pending update
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
@@ -187,16 +210,6 @@ fun sendOscArrayAdjustCommand(context: Context, oscAddress: String, arrayId: Int
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPatternBytes = getPaddedBytes(oscAddress)
             // Type tag for an integer (arrayId) followed by a float (value)
             val typeTagBytes = getPaddedBytes(",if")
@@ -205,11 +218,7 @@ fun sendOscArrayAdjustCommand(context: Context, oscAddress: String, arrayId: Int
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + arrayIdBytes + valueBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -235,16 +244,6 @@ fun sendOscMarkerOrientation(context: Context, markerId: Int, angle: Int) {
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/marker/orientation"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // Type tag for two integers (markerId, angle)
@@ -254,11 +253,7 @@ fun sendOscMarkerOrientation(context: Context, markerId: Int, angle: Int) {
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + markerIdBytes + angleBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -284,16 +279,6 @@ fun sendOscMarkerDirectivity(context: Context, markerId: Int, directivity: Float
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/marker/directivity"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // Type tag for integer and float (markerId, directivity)
@@ -303,11 +288,7 @@ fun sendOscMarkerDirectivity(context: Context, markerId: Int, directivity: Float
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + markerIdBytes + directivityBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -339,16 +320,6 @@ fun sendOscClusterScaleRotation(context: Context, clusterId: Int, cumulativeScal
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/cluster/scaleRotation"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             val typeTagBytes = getPaddedBytes(",iff")
@@ -358,11 +329,7 @@ fun sendOscClusterScaleRotation(context: Context, clusterId: Int, cumulativeScal
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + clusterIdBytes + scaleBytes + rotationBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -387,16 +354,6 @@ fun sendOscClusterRotation(context: Context, clusterId: Int, angle: Float) {
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/cluster/rotation"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // Type tag for an integer (clusterId) followed by a float (angle)
@@ -406,11 +363,7 @@ fun sendOscClusterRotation(context: Context, clusterId: Int, angle: Float) {
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + clusterIdBytes + angleBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -435,16 +388,6 @@ fun sendOscClusterScale(context: Context, clusterId: Int, factor: Float) {
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/cluster/scale"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // Type tag for an integer (clusterId) followed by a float (factor)
@@ -454,11 +397,7 @@ fun sendOscClusterScale(context: Context, clusterId: Int, factor: Float) {
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + clusterIdBytes + factorBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -490,16 +429,6 @@ fun sendOscClusterMove(context: Context, clusterId: Int, deltaX: Float, deltaY: 
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/cluster/move"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // Type tag: int (clusterId), float (deltaX), float (deltaY)
@@ -510,11 +439,7 @@ fun sendOscClusterMove(context: Context, clusterId: Int, deltaX: Float, deltaY: 
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + clusterIdBytes + deltaXBytes + deltaYBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -546,16 +471,6 @@ fun sendOscBarycenterMove(context: Context, clusterId: Int, deltaX: Float, delta
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/cluster/barycenter/move"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // Type tag: int (clusterId), float (deltaX), float (deltaY)
@@ -566,11 +481,7 @@ fun sendOscBarycenterMove(context: Context, clusterId: Int, deltaX: Float, delta
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + clusterIdBytes + deltaXBytes + deltaYBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -602,16 +513,6 @@ fun sendOscClusterPositionXY(context: Context, clusterId: Int, stageX: Float, st
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/cluster/positionXY"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             val typeTagBytes = getPaddedBytes(",iff")
@@ -621,11 +522,7 @@ fun sendOscClusterPositionXY(context: Context, clusterId: Int, stageX: Float, st
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + clusterIdBytes + stageXBytes + stageYBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -651,16 +548,6 @@ fun sendOscMarkerAngleChange(context: Context, markerId: Int, modeNumber: Int, a
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/marker/angleChange"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // Type tag for two integers (markerId, modeNumber) followed by a float (angleChange)
@@ -671,11 +558,7 @@ fun sendOscMarkerAngleChange(context: Context, markerId: Int, modeNumber: Int, a
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + markerIdBytes + modeNumberBytes + angleChangeBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -701,16 +584,6 @@ fun sendOscMarkerRadialChange(context: Context, markerId: Int, modeNumber: Int, 
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/marker/radialChange"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // Type tag for two integers (markerId, modeNumber) followed by a float (radialChange)
@@ -721,11 +594,7 @@ fun sendOscMarkerRadialChange(context: Context, markerId: Int, modeNumber: Int, 
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + markerIdBytes + modeNumberBytes + radialChangeBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -758,16 +627,6 @@ fun sendOscInputParameterInt(context: Context, oscPath: String, inputId: Int, va
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPatternBytes = getPaddedBytes(oscPath)
             // Type tag for two integers (inputId, value)
             val typeTagBytes = getPaddedBytes(",ii")
@@ -776,11 +635,7 @@ fun sendOscInputParameterInt(context: Context, oscPath: String, inputId: Int, va
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + inputIdBytes + valueBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -801,24 +656,11 @@ fun sendOscInputParameterInt(context: Context, oscPath: String, inputId: Int, va
 fun sendOscVisPin(context: Context, channel: Int) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val oscPacketBytes = getPaddedBytes("/remote/vis/pin") +
                     getPaddedBytes(",i") +
                     channel.toBytesBigEndian()
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -836,24 +678,11 @@ fun sendOscVisPin(context: Context, channel: Int) {
 fun sendOscVisRequest(context: Context, pinnedChannel: Int) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val oscPacketBytes = getPaddedBytes("/remote/vis/request") +
                     getPaddedBytes(",i") +
                     pinnedChannel.toBytesBigEndian()
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -873,16 +702,6 @@ fun sendOscInputParameterFloat(context: Context, oscPath: String, inputId: Int, 
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPatternBytes = getPaddedBytes(oscPath)
             // Type tag for integer (inputId) and float (value)
             val typeTagBytes = getPaddedBytes(",if")
@@ -891,11 +710,7 @@ fun sendOscInputParameterFloat(context: Context, oscPath: String, inputId: Int, 
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + inputIdBytes + valueBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -920,16 +735,6 @@ fun sendOscInputParameterString(context: Context, oscPath: String, inputId: Int,
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPatternBytes = getPaddedBytes(oscPath)
             // Type tag for integer (inputId) and string (value)
             val typeTagBytes = getPaddedBytes(",is")
@@ -938,11 +743,7 @@ fun sendOscInputParameterString(context: Context, oscPath: String, inputId: Int,
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + inputIdBytes + valueBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -971,16 +772,6 @@ fun sendOscRequestInputParameters(context: Context, inputId: Int) {
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/remoteInput/inputNumber"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // Type tag for single integer (inputId)
@@ -989,11 +780,7 @@ fun sendOscRequestInputParameters(context: Context, inputId: Int) {
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + inputIdBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -1026,16 +813,6 @@ fun sendOscInputParameterIncDec(context: Context, oscPath: String, inputId: Int,
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPatternBytes = getPaddedBytes(oscPath)
             // Type tag for integer (inputId), string (direction), and float (value)
             val typeTagBytes = getPaddedBytes(",isf")
@@ -1045,11 +822,7 @@ fun sendOscInputParameterIncDec(context: Context, oscPath: String, inputId: Int,
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + inputIdBytes + directionBytes + valueBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -1081,16 +854,6 @@ fun sendOscInputPositionXY(context: Context, inputId: Int, posX: Float, posY: Fl
 
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/remoteInput/positionXY"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // Type tag for integer (inputId), float (posX), float (posY)
@@ -1101,11 +864,7 @@ fun sendOscInputPositionXY(context: Context, inputId: Int, posX: Float, posY: Fl
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + inputIdBytes + posXBytes + posYBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             val pendingAction = OscThrottleManager.getPendingAndClear(throttleKey)
             if (pendingAction != null) {
@@ -1131,11 +890,6 @@ fun sendOscPadTouch(context: Context, zoneId: Int, touchState: Int,
                     dx: Float, dy: Float, pressure: Float) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) return@launch
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) return@launch
-
             val addressBytes = getPaddedBytes("/remote/pad/touch")
             val typeTagBytes = getPaddedBytes(",iifff")
             val oscPacketBytes = addressBytes + typeTagBytes +
@@ -1145,13 +899,7 @@ fun sendOscPadTouch(context: Context, zoneId: Int, touchState: Int,
                     dy.toBytesBigEndian() +
                     pressure.toBytesBigEndian()
 
-            DatagramSocket().use { socket ->
-                val packet = DatagramPacket(
-                    oscPacketBytes, oscPacketBytes.size,
-                    InetAddress.getByName(ipAddressStr), outgoingPort
-                )
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
         } catch (e: Exception) {
             // Ignore send errors
         }
@@ -2020,16 +1768,6 @@ fun isValidIpAddress(ip: String): Boolean {
 fun sendOscPong(context: Context, sequenceNumber: Int) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             // v2 pong: seq + our protocol version so the server can flag a mismatch.
             // (v1 servers tolerate the extra int — they only read the first argument.)
             val addressPattern = "/remote/pong"
@@ -2040,11 +1778,7 @@ fun sendOscPong(context: Context, sequenceNumber: Int) {
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + seqNumBytes + versionBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes, OscTarget.PROCESSOR_THAT_ASKED)) return@launch
 
             android.util.Log.d("OSC", "Sent /remote/pong seq=$sequenceNumber")
         } catch (e: Exception) {
@@ -2060,27 +1794,13 @@ fun sendOscPong(context: Context, sequenceNumber: Int) {
  */
 suspend fun sendOscDisconnect(context: Context) {
     try {
-        val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-        val outgoingPort = outgoingPortStr.toIntOrNull()
-
-        if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-            return
-        }
-        if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-            return
-        }
-
         val addressPattern = "/remote/disconnect"
         val addressPatternBytes = getPaddedBytes(addressPattern)
         val typeTagBytes = getPaddedBytes(",")
 
         val oscPacketBytes = addressPatternBytes + typeTagBytes
 
-        DatagramSocket().use { socket ->
-            val inetAddress = InetAddress.getByName(ipAddressStr)
-            val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-            socket.send(packet)
-        }
+        if (!sendOscPacket(context, oscPacketBytes)) return
 
         android.util.Log.d("OSC", "Sent /remote/disconnect")
     } catch (e: Exception) {
@@ -2096,16 +1816,6 @@ suspend fun sendOscDisconnect(context: Context) {
 fun sendOscRequestResync(context: Context, channelIds: List<Int>) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/remote/requestResync"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             // One 'i' type tag per requested channel (",", then N 'i's, null-padded).
@@ -2118,11 +1828,7 @@ fun sendOscRequestResync(context: Context, channelIds: List<Int>) {
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + argBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
 
             android.util.Log.d("OSC", "Sent /remote/requestResync for ${channelIds.size} channels")
         } catch (e: Exception) {
@@ -2139,16 +1845,6 @@ fun sendOscRequestResync(context: Context, channelIds: List<Int>) {
 fun sendOscHeartbeatAck(context: Context, sequenceNumber: Int) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull()
-
-            if (outgoingPort == null || !isValidPort(outgoingPortStr)) {
-                return@launch
-            }
-            if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) {
-                return@launch
-            }
-
             val addressPattern = "/remote/heartbeatAck"
             val addressPatternBytes = getPaddedBytes(addressPattern)
             val typeTagBytes = getPaddedBytes(",i")
@@ -2156,11 +1852,7 @@ fun sendOscHeartbeatAck(context: Context, sequenceNumber: Int) {
 
             val oscPacketBytes = addressPatternBytes + typeTagBytes + seqNumBytes
 
-            DatagramSocket().use { socket ->
-                val inetAddress = InetAddress.getByName(ipAddressStr)
-                val packet = DatagramPacket(oscPacketBytes, oscPacketBytes.size, inetAddress, outgoingPort)
-                socket.send(packet)
-            }
+            if (!sendOscPacket(context, oscPacketBytes, OscTarget.PROCESSOR_THAT_ASKED)) return@launch
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -2172,16 +1864,9 @@ fun sendOscHeartbeatAck(context: Context, sequenceNumber: Int) {
 fun sendOscClusterLFOPresetRecall(context: Context, clusterId: Int, presetNumber: Int) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull() ?: return@launch
-            if (!isValidPort(outgoingPortStr) || ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr))
-                return@launch
             val oscPacketBytes = getPaddedBytes("/wfs/cluster/lfoPresetRecall") +
                     getPaddedBytes(",ii") + clusterId.toBytesBigEndian() + presetNumber.toBytesBigEndian()
-            DatagramSocket().use { socket ->
-                socket.send(DatagramPacket(oscPacketBytes, oscPacketBytes.size,
-                    InetAddress.getByName(ipAddressStr), outgoingPort))
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
         } catch (e: Exception) { e.printStackTrace() }
     }
 }
@@ -2189,16 +1874,9 @@ fun sendOscClusterLFOPresetRecall(context: Context, clusterId: Int, presetNumber
 fun sendOscClusterLFOActive(context: Context, clusterId: Int, active: Int) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull() ?: return@launch
-            if (!isValidPort(outgoingPortStr) || ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr))
-                return@launch
             val oscPacketBytes = getPaddedBytes("/wfs/cluster/lfoActive") +
                     getPaddedBytes(",ii") + clusterId.toBytesBigEndian() + active.toBytesBigEndian()
-            DatagramSocket().use { socket ->
-                socket.send(DatagramPacket(oscPacketBytes, oscPacketBytes.size,
-                    InetAddress.getByName(ipAddressStr), outgoingPort))
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
         } catch (e: Exception) { e.printStackTrace() }
     }
 }
@@ -2208,16 +1886,9 @@ fun sendOscClusterLFOActive(context: Context, clusterId: Int, active: Int) {
 fun sendOscArrayMute(context: Context, arrayId: Int, muted: Boolean) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull() ?: return@launch
-            if (!isValidPort(outgoingPortStr) || ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr))
-                return@launch
             val oscPacketBytes = getPaddedBytes(ArrayMuteProtocol.OUTGOING) +
                     getPaddedBytes(",ii") + arrayId.toBytesBigEndian() + (if (muted) 1 else 0).toBytesBigEndian()
-            DatagramSocket().use { socket ->
-                socket.send(DatagramPacket(oscPacketBytes, oscPacketBytes.size,
-                    InetAddress.getByName(ipAddressStr), outgoingPort))
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
         } catch (e: Exception) { e.printStackTrace() }
     }
 }
@@ -2226,16 +1897,9 @@ fun sendOscArrayMute(context: Context, arrayId: Int, muted: Boolean) {
 fun sendOscMapRequest(context: Context, mask: Int) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull() ?: return@launch
-            if (!isValidPort(outgoingPortStr) || ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr))
-                return@launch
             val oscPacketBytes = getPaddedBytes(MapProtocol.REQUEST) +
                     getPaddedBytes(",i") + mask.toBytesBigEndian()
-            DatagramSocket().use { socket ->
-                socket.send(DatagramPacket(oscPacketBytes, oscPacketBytes.size,
-                    InetAddress.getByName(ipAddressStr), outgoingPort))
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
         } catch (e: Exception) { e.printStackTrace() }
     }
 }
@@ -2243,15 +1907,8 @@ fun sendOscMapRequest(context: Context, mask: Int) {
 fun sendOscClusterLFOStopAll(context: Context) {
     CoroutineScope(Dispatchers.IO).launch {
         try {
-            val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
-            val outgoingPort = outgoingPortStr.toIntOrNull() ?: return@launch
-            if (!isValidPort(outgoingPortStr) || ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr))
-                return@launch
             val oscPacketBytes = getPaddedBytes("/wfs/cluster/lfoStopAll") + getPaddedBytes(",")
-            DatagramSocket().use { socket ->
-                socket.send(DatagramPacket(oscPacketBytes, oscPacketBytes.size,
-                    InetAddress.getByName(ipAddressStr), outgoingPort))
-            }
+            if (!sendOscPacket(context, oscPacketBytes)) return@launch
         } catch (e: Exception) { e.printStackTrace() }
     }
 }
