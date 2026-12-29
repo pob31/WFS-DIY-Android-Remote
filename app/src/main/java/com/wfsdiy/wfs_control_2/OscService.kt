@@ -107,6 +107,24 @@ class OscService : Service() {
     private val _connectionState = MutableStateFlow(RemoteConnectionState.DISCONNECTED)
     val connectionState: StateFlow<RemoteConnectionState> = _connectionState.asStateFlow()
 
+    // --- Two processors: a main one and a backup (PairProtocol.kt) ---
+    // Everything above and below is about the processor that is SHOWN. Of the other
+    // one only the handshake and /remote/pair are read, in routeDatagram.
+    data class ProcessorState(val heard: Boolean = false, val status: PairStatus? = null)
+    data class PairState(
+        val paired: Boolean = false,            // a backup address is set
+        val shown: Processor = Processor.MAIN,
+        val main: ProcessorState = ProcessorState(),
+        val backup: ProcessorState = ProcessorState()
+    ) {
+        fun of(processor: Processor) = if (processor == Processor.MAIN) main else backup
+    }
+
+    private val selector = ProcessorSelector(CONNECTION_TIMEOUT_MS)
+    private val _pairState = MutableStateFlow(PairState())
+    val pairState: StateFlow<PairState> = _pairState.asStateFlow()
+    private var pairWatchJob: kotlinx.coroutines.Job? = null
+
     // Protocol version the server reported in its v2 ping (0 = not yet known, 1 = legacy
     // server that sent a version-less ping). Used by the UI to flag a mismatch.
     private val _serverProtocolVersion = MutableStateFlow(0)
@@ -447,11 +465,16 @@ class OscService : Service() {
                 isServerRunning = true
                 serverStartedAtMs = SystemClock.elapsedRealtime()
                 rehandshakeNudged = false
+                // The processors of the settings: the main one is shown until one of
+                // them says otherwise
+                refreshProcessorAddresses(startAfresh = true)
+                startPairWatch()
                 // Notify JUCE we're (re)starting so it resets connection state
                 // and sends full state dump on next ping/pong handshake
                 sendOscDisconnect(this@OscService)
                 startOscServer(
                     context = this@OscService,
+                    onDatagram = { data, sender -> routeDatagram(data, sender) },
                     onOscDataReceived = { id, name, position, isCluster ->
                         // Buffer the data instead of immediately updating UI
                         markerUpdates.offer(OscMarkerUpdate(id, name, position, isCluster))
@@ -1183,6 +1206,131 @@ class OscService : Service() {
     
     fun isOscServerRunning(): Boolean {
         return isServerRunning
+    }
+
+    //==========================================================================
+    // Two processors
+
+    private fun refreshProcessorAddresses(startAfresh: Boolean = false) {
+        val (_, _, mainIp) = loadNetworkParameters(this)
+        val backupIp = backupAddressOrNull(this, mainIp) ?: ""
+        synchronized(selector) {
+            if (startAfresh) selector.setAddresses("", "")
+            selector.setAddresses(mainIp, backupIp)
+            ProcessorRouting.shown = selector.shown
+            publishPairState(SystemClock.elapsedRealtime())
+        }
+    }
+
+    // Under the selector's lock
+    private fun publishPairState(nowMs: Long) {
+        fun state(p: Processor) = selector.link(p).let {
+            ProcessorState(it.heard(nowMs, CONNECTION_TIMEOUT_MS), it.status)
+        }
+        val next = PairState(selector.paired, selector.shown, state(Processor.MAIN), state(Processor.BACKUP))
+        if (next != _pairState.value) _pairState.value = next
+    }
+
+    /**
+     * Every datagram, before it is read: whether it is read at all. With one processor,
+     * always. With two, the one that is shown is read as before; of the other one the
+     * handshake is answered here, /remote/pair is taken from both, and the rest is
+     * dropped (two that both send would otherwise each write over the other).
+     */
+    private fun routeDatagram(data: ByteArray, sender: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val address = PairProtocol.addressOf(data)
+        var verdict: Inbound
+        var processor: Processor?
+        var newlyShown: Processor?
+
+        synchronized(selector) {
+            if (!selector.paired) return true
+            verdict = selector.classify(sender, address, now)
+            processor = selector.processorOf(sender)
+            val from = processor
+            if (from != null) {
+                when {
+                    address == PairProtocol.PAIR_ADDRESS ->
+                        PairProtocol.decode(data)?.let { selector.onPair(from, it, now) }
+                    address == "/remote/disconnect" -> selector.onGone(from)
+                }
+            }
+            newlyShown = selector.evaluate(now)
+            publishPairState(now)
+        }
+
+        val from = processor
+        if (verdict == Inbound.STANDBY && from != null && from != _pairState.value.shown) {
+            // The handshake of the one that is not shown: answered straight to it
+            PairProtocol.standbyAnswer(data)?.let { answer -> sendToProcessor(from, answer) }
+        }
+
+        newlyShown?.let { onShownProcessorChanged(it) }
+        return verdict == Inbound.READ
+    }
+
+    private fun sendToProcessor(processor: Processor, bytes: ByteArray) {
+        val (_, outgoingPortStr, _) = loadNetworkParameters(this)
+        val port = outgoingPortStr.toIntOrNull() ?: return
+        val address = synchronized(selector) { selector.addressOf(processor) }
+        if (address.isEmpty() || !isValidIpAddress(address) || !isValidPort(outgoingPortStr)) return
+        serviceScope.launch {
+            try {
+                sendOscPacketTo(bytes, address, port)
+            } catch (e: Exception) {
+                // Not reachable now: the next one will tell
+            }
+        }
+    }
+
+    /** Take over, Hand over, Make this the main, Realign: for the processor it names, and only it. */
+    fun sendPairCommand(processor: Processor, command: String) {
+        sendToProcessor(processor, PairProtocol.commandBytes(command))
+    }
+
+    // What no datagram tells: a processor that is no longer heard
+    private fun startPairWatch() {
+        pairWatchJob?.cancel()
+        pairWatchJob = serviceScope.launch {
+            while (isActive) {
+                delay(500)
+                val now = SystemClock.elapsedRealtime()
+                val newlyShown = synchronized(selector) {
+                    if (!selector.paired) null
+                    else selector.evaluate(now).also { publishPairState(now) }
+                }
+                newlyShown?.let { onShownProcessorChanged(it) }
+            }
+        }
+    }
+
+    /**
+     * The other processor is the one that sends now (a takeover, a hand over): it is
+     * the one shown from here on. As a connection to another desktop: what was learned
+     * of the one before is not this one's, and a fresh handshake with the new one
+     * brings its whole state.
+     */
+    private fun onShownProcessorChanged(shown: Processor) {
+        android.util.Log.i("OscService", "The processor that sends is now the $shown one")
+        ProcessorRouting.shown = shown
+        _connectionState.value = RemoteConnectionState.DISCONNECTED
+        connectionTimeoutJob?.cancel()
+        resyncJob?.cancel()
+        endConnectionScopedVisState()
+        endConnectionScopedArrayMute()
+        resetSyncTracking()
+        inventoryFromCurrentConnection = false
+        _visState.value = VisualisationState()
+        _serverProtocolVersion.value = 0
+        mapAssembler.reset()
+        lastMapRequestMs = 0L
+        _mapGeometry.value = MapGeometry()
+        _compositePositions.value = emptyMap()
+        _samplerPlaying.value = emptyMap()
+        // Our own /remote/disconnect: the nudge of the heartbeat handler is not needed
+        rehandshakeNudged = true
+        sendToProcessor(shown, PairProtocol.disconnectBytes())
     }
 
     private fun startConnectionTimeoutMonitor() {

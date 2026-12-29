@@ -57,6 +57,8 @@ internal const val PREFS_NAME = "network_prefs"
 internal const val KEY_INCOMING_PORT = "incoming_port"
 internal const val KEY_OUTGOING_PORT = "outgoing_port"
 internal const val KEY_IP_ADDRESS = "ip_address"
+// The backup processor of a pair (blank: one processor, as before)
+internal const val KEY_BACKUP_IP_ADDRESS = "backup_ip_address"
 internal const val KEY_NUMBER_OF_INPUTS = "number_of_inputs"
 // Lock / visibility flags keyed by PERMANENT channel number ("number:flag" pairs).
 // The pre-v4 keys ("lock_states" / "visibility_states") were positional lists, so a
@@ -247,6 +249,20 @@ fun saveNetworkParameters(context: Context, incomingPort: String, outgoingPort: 
         putString(KEY_IP_ADDRESS, ipAddress)
         apply()
     }
+}
+
+/** The backup processor's address, blank when there is none (wire W3 of WFS-DIY's redundancy plan). */
+fun saveBackupIpAddress(context: Context, backupIpAddress: String) {
+    val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    with(sharedPrefs.edit()) {
+        putString(KEY_BACKUP_IP_ADDRESS, backupIpAddress.trim())
+        apply()
+    }
+}
+
+fun loadBackupIpAddress(context: Context): String {
+    val sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return sharedPrefs.getString(KEY_BACKUP_IP_ADDRESS, "") ?: ""
 }
 
 fun loadNetworkParameters(context: Context): Triple<String, String, String> {
@@ -630,6 +646,12 @@ fun WFSControlApp() {
         }
     }
 
+    // Two processors, a main one and a backup: what each says it is, and which is shown
+    var pairState by remember { mutableStateOf(OscService.PairState()) }
+    LaunchedEffect(oscService) {
+        oscService?.pairState?.collect { pairState = it }
+    }
+
     // Protocol version the WFS-DIY server reported (0 = unknown yet)
     var serverProtocolVersion by remember { mutableIntStateOf(0) }
     LaunchedEffect(viewModel) {
@@ -980,6 +1002,9 @@ fun WFSControlApp() {
                         )
                 )
             }
+
+            // The two processors of a pair, under the tab row (nothing with one processor)
+            PairStrip(pairState) { processor, command -> oscService?.sendPairCommand(processor, command) }
 
             // Persistent protocol-mismatch warning under the tab row
             if (connectionState == OscService.RemoteConnectionState.CONNECTED &&

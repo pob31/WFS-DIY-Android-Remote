@@ -96,6 +96,20 @@ import kotlin.times
 //     2 s; a revision we do not hold gets /remote/map/request (",i" mask: 1 speakers,
 //     2 shapes), at most once a second. An older desktop sends none of it, so the map
 //     simply has no speakers or shapes, and would drop the request at its catch-all.
+// Still v4: two processors, a main one and a backup (PairProtocol.kt; wire W3 of the
+//     WFS-DIY repository's Documentation/redundancy-plan.md). With a Backup IP Address
+//     in the Network settings everything is sent to both, except /remote/pong and
+//     /remote/heartbeatAck, which go to the processor that asked, and the commands of
+//     the pair (/wfs/pair/takeOver, keep, realign, no argument), which go to the one
+//     they name. Each processor of a pair says what it is with /remote/pair (",ssiis"
+//     role, state, linked, in step 1|0|-1, alarm) after every ping and heartbeat and
+//     when it changes. The tablet shows the one that sends (state alone, leading or
+//     bothSending); of the other it answers the handshake and reads /remote/pair,
+//     nothing else, and datagrams from any third address are dropped but /findDevice.
+//     When the one that sends changes, the tablet forgets what it showed and sends the
+//     new one /remote/disconnect, so that it shakes hands again and sends its whole
+//     state. With no backup address nothing changes, and a processor that says nothing
+//     of a pair (an older WFS-DIY, or one with no role) is one that sends.
 const val REMOTE_PROTOCOL_VERSION = 4
 
 fun getPaddedBytes(input: String, charsets: java.nio.charset.Charset = Charsets.UTF_8): ByteArray {
@@ -121,13 +135,26 @@ fun Float.toBytesBigEndian(): ByteArray {
 }
 
 /**
- * Which processor a datagram is for. The tablet knows one processor today, so both
- * mean the same. With a backup processor beside the main one (wire W3 of
- * Documentation/redundancy-plan.md in the WFS-DIY repository) everything goes to
- * every processor, except the answers of the handshake, which go to the one that
- * asked: it checks the sequence number against its own.
+ * Which processor a datagram is for. With a backup processor beside the main one
+ * (wire W3 of Documentation/redundancy-plan.md in the WFS-DIY repository) everything
+ * goes to every processor, except the answers of the handshake, which go to the one
+ * that asked: it checks the sequence number against its own. The handshake the
+ * handlers of OscService answer is the one of the processor that is shown
+ * (ProcessorRouting); the other processor's is answered where it is read, straight to
+ * its address.
  */
 enum class OscTarget { EVERY_PROCESSOR, PROCESSOR_THAT_ASKED }
+
+/** Which of the two processors the tablet shows now. Written by OscService. */
+object ProcessorRouting {
+    @Volatile var shown: Processor = Processor.MAIN
+}
+
+/** The backup's address when there is one that can be used: valid, and not the main's own. */
+fun backupAddressOrNull(context: Context, mainIpAddress: String): String? {
+    val backup = loadBackupIpAddress(context).trim()
+    return if (backup.isNotEmpty() && isValidIpAddress(backup) && backup != mainIpAddress.trim()) backup else null
+}
 
 /**
  * The one place a datagram leaves this tablet from: every sender below builds its
@@ -138,13 +165,36 @@ enum class OscTarget { EVERY_PROCESSOR, PROCESSOR_THAT_ASKED }
 fun sendOscPacket(
     context: Context,
     oscPacketBytes: ByteArray,
-    @Suppress("UNUSED_PARAMETER") target: OscTarget = OscTarget.EVERY_PROCESSOR
+    target: OscTarget = OscTarget.EVERY_PROCESSOR
 ): Boolean {
     val (_, outgoingPortStr, ipAddressStr) = loadNetworkParameters(context)
     val outgoingPort = outgoingPortStr.toIntOrNull()
     if (outgoingPort == null || !isValidPort(outgoingPortStr)) return false
     if (ipAddressStr.isBlank() || !isValidIpAddress(ipAddressStr)) return false
-    sendOscPacketTo(oscPacketBytes, ipAddressStr, outgoingPort)
+
+    val backup = backupAddressOrNull(context, ipAddressStr)
+    if (backup == null) {
+        sendOscPacketTo(oscPacketBytes, ipAddressStr, outgoingPort)
+        return true
+    }
+
+    if (target == OscTarget.PROCESSOR_THAT_ASKED) {
+        sendOscPacketTo(oscPacketBytes, if (ProcessorRouting.shown == Processor.BACKUP) backup else ipAddressStr, outgoingPort)
+        return true
+    }
+
+    // To both, and one that cannot be reached does not keep the other from getting it
+    var failure: Exception? = null
+    var sent = 0
+    for (address in listOf(ipAddressStr, backup)) {
+        try {
+            sendOscPacketTo(oscPacketBytes, address, outgoingPort)
+            sent++
+        } catch (e: Exception) {
+            failure = e
+        }
+    }
+    if (sent == 0 && failure != null) throw failure
     return true
 }
 
@@ -1617,7 +1667,10 @@ suspend fun startOscServer(
     onVisLevelsReceived: OscVisRowCallback? = null,
     onChannelListReceived: OscChannelListCallback? = null,
     onArrayMuteReceived: OscArrayMuteCallback? = null,
-    onMapReceived: OscMapCallback? = null
+    onMapReceived: OscMapCallback? = null,
+    // Every datagram first, with the address it came from: false, and it is not read
+    // any further (two processors: OscService decides what is read of each)
+    onDatagram: ((data: ByteArray, sender: String) -> Boolean)? = null
 ) {
     var serverSocket: DatagramSocket? = null
     try {
@@ -1634,7 +1687,7 @@ suspend fun startOscServer(
         // The receive thread reads packets as fast as possible into a queue,
         // keeping the OS UDP buffer drained. A separate processing loop handles
         // parsing and callbacks without blocking the receiver.
-        val packetQueue = LinkedBlockingQueue<ByteArray>(4096)
+        val packetQueue = LinkedBlockingQueue<Pair<ByteArray, String>>(4096)
 
         // Receive thread: minimal work per packet — just copy bytes and enqueue
         val receiveThread = Thread({
@@ -1646,7 +1699,7 @@ suspend fun startOscServer(
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     serverSocket.receive(packet)
-                    val receivedData = packet.data.copyOf(packet.length)
+                    val receivedData = Pair(packet.data.copyOf(packet.length), packet.address?.hostAddress ?: "")
                     if (!packetQueue.offer(receivedData)) {
                         // Queue full — drop oldest packet to make room for fresh data
                         packetQueue.poll()
@@ -1669,8 +1722,10 @@ suspend fun startOscServer(
             // previously omitted onRemoteStateCompleteReceived, silently dropping the
             // end-of-dump marker whenever it arrived inside a burst — which it almost
             // always did.)
-            val processPacket: (ByteArray) -> Unit = { receivedData ->
+            val processPacket: (Pair<ByteArray, String>) -> Unit = process@{ datagram ->
+                val receivedData = datagram.first
                 try {
+                    if (onDatagram != null && !onDatagram(receivedData, datagram.second)) return@process
                     val (canvasWidth, canvasHeight) = CanvasDimensions.getCurrentDimensions()
                     parseAndProcessOscPacket(
                         context,

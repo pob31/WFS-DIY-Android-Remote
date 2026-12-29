@@ -76,6 +76,7 @@ fun NetworkTab(
     var incomingPort by remember { mutableStateOf("") }
     var outgoingPort by remember { mutableStateOf("") }
     var ipAddress by remember { mutableStateOf("") }
+    var backupIpAddress by remember { mutableStateOf("") }
     var findDevicePassword by remember { mutableStateOf("") }
     var currentIpAddress by remember { mutableStateOf("Loading...") }
 
@@ -83,25 +84,34 @@ fun NetworkTab(
     var originalIncomingPort by remember { mutableStateOf("") }
     var originalOutgoingPort by remember { mutableStateOf("") }
     var originalIpAddress by remember { mutableStateOf("") }
+    var originalBackupIpAddress by remember { mutableStateOf("") }
     var originalFindDevicePassword by remember { mutableStateOf("") }
 
     var incomingPortError by remember { mutableStateOf(false) }
     var outgoingPortError by remember { mutableStateOf(false) }
     var ipAddressError by remember { mutableStateOf(false) }
+    // The backup processor's address: blank is "one processor", anything else must be an address
+    var backupIpAddressError by remember { mutableStateOf(false) }
+    val backupIsValid: (String) -> Boolean = { it.isBlank() || isValidIpAddress(it.trim()) }
 
     // Check if any values have changed
     val hasChanges = incomingPort != originalIncomingPort ||
                      outgoingPort != originalOutgoingPort ||
                      ipAddress != originalIpAddress ||
+                     backupIpAddress != originalBackupIpAddress ||
                      findDevicePassword != originalFindDevicePassword
 
     LaunchedEffect(Unit) {
         val (loadedIncoming, loadedOutgoing, loadedIp) = loadNetworkParameters(context)
         val loadedPassword = loadFindDevicePassword(context)
+        val loadedBackup = loadBackupIpAddress(context)
 
         incomingPort = loadedIncoming
         outgoingPort = loadedOutgoing
         ipAddress = loadedIp
+        backupIpAddress = loadedBackup
+        originalBackupIpAddress = loadedBackup
+        backupIpAddressError = !backupIsValid(loadedBackup)
         findDevicePassword = loadedPassword
 
         // Store original values for change detection
@@ -129,6 +139,8 @@ fun NetworkTab(
             incomingPort = originalIncomingPort
             outgoingPort = originalOutgoingPort
             ipAddress = originalIpAddress
+            backupIpAddress = originalBackupIpAddress
+            backupIpAddressError = !backupIsValid(originalBackupIpAddress)
             findDevicePassword = originalFindDevicePassword
             incomingPortError = !isValidPort(originalIncomingPort)
             outgoingPortError = !isValidPort(originalOutgoingPort)
@@ -249,6 +261,33 @@ fun NetworkTab(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        // A second processor: the backup of the one above. Everything is sent to both,
+        // and the one that sends is the one shown.
+        OutlinedTextField(
+            value = backupIpAddress,
+            onValueChange = {
+                backupIpAddress = it
+                backupIpAddressError = !backupIsValid(it)
+            },
+            label = { Text(loc("remote.settings.backupIpAddress")) },
+            textStyle = textStyle,
+            colors = textFieldColors,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { focusManager.clearFocus() }
+            ),
+            modifier = Modifier.fillMaxWidth(0.8f),
+            isError = backupIpAddressError,
+            supportingText = {
+                Text(if (backupIpAddressError) loc("common.invalid") else loc("remote.settings.backupIpAddressHint"))
+            }
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
         OutlinedTextField(
             value = findDevicePassword,
             onValueChange = { findDevicePassword = it },
@@ -301,9 +340,14 @@ fun NetworkTab(
                 incomingPortError = !isIncomingPortValid
                 outgoingPortError = !isOutgoingPortValid
                 ipAddressError = !isIpAddressValid
+                val isBackupValid = backupIsValid(backupIpAddress)
+                backupIpAddressError = !isBackupValid
 
-                if (isIncomingPortValid && isOutgoingPortValid && isIpAddressValid) {
+                if (isIncomingPortValid && isOutgoingPortValid && isIpAddressValid && isBackupValid) {
                     saveNetworkParameters(context, incomingPort, outgoingPort, ipAddress)
+                    saveBackupIpAddress(context, backupIpAddress)
+                    backupIpAddress = backupIpAddress.trim()
+                    originalBackupIpAddress = backupIpAddress
                     saveFindDevicePassword(context, findDevicePassword)
 
                     // Update original values after successful save
