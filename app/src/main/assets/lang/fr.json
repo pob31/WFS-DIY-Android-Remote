@@ -21,6 +21,28 @@
       "updateServer": "Version de protocole différente — mettez à jour WFS-DIY sur l'ordinateur"
     },
 
+    "pair": {
+      "main": "Principal",
+      "backup": "Secours",
+      "state": {
+        "alone": "envoie, seul",
+        "leading": "envoie",
+        "following": "suit",
+        "waiting": "attend",
+        "bothSending": "deux principaux !",
+        "noRole": "sans rôle",
+        "notHeard": "injoignable"
+      },
+      "sameShow": "même spectacle",
+      "differs": "les deux spectacles diffèrent",
+      "takeOver": "Prendre la main",
+      "keep": "Faire de celui-ci le principal",
+      "realign": "Réaligner",
+      "confirmTakeOver": "Le processeur {processor} enverra désormais, et l'autre le suivra.",
+      "confirmKeep": "Le processeur {processor} gardera le spectacle, et l'autre le suivra.",
+      "confirmRealign": "Le spectacle du processeur qui envoie sera transmis en entier à celui qui le suit."
+    },
+
     "tabs": {
       "map": "Carte",
       "lockInputMarkers": "Verrouiller les marqueurs",
@@ -53,6 +75,8 @@
       "incomingPort": "Port entrant",
       "outgoingPort": "Port sortant",
       "ipAddress": "Adresse IP",
+      "backupIpAddress": "Adresse IP du secours (Optionnel)",
+      "backupIpAddressHint": "Adresse du processeur de secours. Laisser vide avec un seul processeur.",
       "findDevicePassword": "Mot de passe Trouver l'appareil (Optionnel)",
       "findDevicePasswordHint": "Mot de passe pour la commande OSC /findDevice. Laisser vide pour désactiver.",
       "applyChanges": "Appliquer les modifications",

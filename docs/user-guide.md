@@ -638,6 +638,15 @@ Configure network connection, secondary touch functions, and app behavior.
 - Input validation ensures proper format
 - Both server and Android device must be on the same network
 
+**Backup IP Address** (Optional)
+- IPv4 address of a second WFS-DIY computer set as the backup of the first (its Network tab, Redundancy)
+- Leave blank with one computer
+- With a backup, everything you do is sent to both computers, and the tablet shows the one that sends
+- A strip under the tabs shows both: **Main** and **Backup**, what each is doing (sending, following, waiting) and whether it is heard, and any alarm
+- When the main computer stops, the backup sends by itself and the tablet shows it within a few seconds
+- **Take over** on a computer that follows makes it the one that sends; **Make this the main** chooses between two that both send; **Realign** sends the show of the computer that sends to the one that follows. Each asks for confirmation.
+- Needs a WFS-DIY that knows of pairs on both computers. With an older one, use the IP Address field alone.
+
 **Find Device Password** (Optional)
 - Password required to trigger `/findDevice` OSC command
 - Leave blank to disable password protection

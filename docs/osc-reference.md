@@ -466,6 +466,20 @@ Settings tab can hide either.
 - Closes every push and repeats every 2 s; a revision the app does not hold is asked for
   with `/remote/map/request`
 
+### Two Processors: Main and Backup
+```
+/remote/pair <role:s> <state:s> <linked:i> <inStep:i> <alarm:s>
+```
+- Sent by each WFS-DIY computer of a pair after every `/remote/ping` and `/remote/heartbeat`,
+  and when any of it changes; never by a computer with no role
+- `role`: `main` or `backup`; `state`: `alone`, `leading`, `following`, `waiting` or `bothSending`
+- `linked`: 1 while the two computers see each other; `inStep`: 1 the two hold the same show,
+  0 they differ, -1 not known; `alarm`: one sentence, empty when there is nothing to know
+- The app shows the computer whose state is `alone`, `leading` or `bothSending`. Of the other
+  one it answers the handshake and reads `/remote/pair`, nothing else
+- Only with a **Backup IP Address** in the settings; without one the message is ignored
+- **Example**: `/remote/pair backup following 1 1 ""`
+
 ### Special Commands
 
 #### Find Device
@@ -482,6 +496,18 @@ Settings tab can hide either.
 ## Outgoing Messages (App → Server)
 
 Messages the app sends to the WFS-DIY server.
+
+With a **Backup IP Address** set, every message below goes to both computers. Three do
+not: `/remote/pong` and `/remote/heartbeatAck` go to the computer that asked, and the
+commands of the pair go to the computer they name:
+```
+/wfs/pair/takeOver
+/wfs/pair/keep
+/wfs/pair/realign
+```
+- No argument. Take over: that computer sends from now on, and the other one follows it.
+  Keep: of two that both send, that one keeps the show. Realign: the show of the computer
+  that sends goes whole to the one that follows
 
 ### Marker Position Updates
 

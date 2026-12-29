@@ -21,6 +21,28 @@
       "updateServer": "Protocol mismatch — update WFS-DIY on the computer"
     },
 
+    "pair": {
+      "main": "Main",
+      "backup": "Backup",
+      "state": {
+        "alone": "sending, alone",
+        "leading": "sending",
+        "following": "following",
+        "waiting": "waiting",
+        "bothSending": "two mains!",
+        "noRole": "no role",
+        "notHeard": "not heard"
+      },
+      "sameShow": "same show",
+      "differs": "the two shows differ",
+      "takeOver": "Take over",
+      "keep": "Make this the main",
+      "realign": "Realign",
+      "confirmTakeOver": "The {processor} processor will send from now on, and the other one will follow it.",
+      "confirmKeep": "The {processor} processor will keep the show, and the other one will follow it.",
+      "confirmRealign": "The show of the processor that sends will go whole to the one that follows it."
+    },
+
     "tabs": {
       "map": "Map",
       "lockInputMarkers": "Lock Input Markers",
@@ -53,6 +75,8 @@
       "incomingPort": "Incoming Port",
       "outgoingPort": "Outgoing Port",
       "ipAddress": "IP Address",
+      "backupIpAddress": "Backup IP Address (Optional)",
+      "backupIpAddressHint": "Address of the backup processor. Leave empty with one processor.",
       "findDevicePassword": "Find Device Password (Optional)",
       "findDevicePasswordHint": "Password for /findDevice OSC command. Leave empty to disable.",
       "applyChanges": "Apply Changes",
