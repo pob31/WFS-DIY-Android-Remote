@@ -132,6 +132,16 @@ class PairProtocolTest {
         assertEquals(emptyList<PairCommand>(), fittingPairCommands(null, true, null, true))
     }
 
+    @Test
+    fun aProcessorIsCalledWhatItSaysItIs() {
+        assertEquals("main" to "backup", rolesBySlot("main", "backup"))
+        assertEquals("backup" to "main", rolesBySlot("backup", "main"))     // the two addresses typed the wrong way round
+        assertEquals("backup" to "main", rolesBySlot("backup", null))
+        assertEquals("main" to "backup", rolesBySlot(null, "backup"))
+        assertEquals("main" to "backup", rolesBySlot(null, null))
+        assertEquals("main" to "backup", rolesBySlot("main", "main"))       // both set the same: by their place
+    }
+
     // ---- with no backup address: nothing changes
 
     @Test
@@ -173,6 +183,61 @@ class PairProtocolTest {
         assertEquals(Inbound.DROP, s.classify("10.0.0.99", "/remote/ping", 0))
         assertEquals(Inbound.READ, s.classify("10.0.0.99", "/findDevice", 0))
         assertEquals(Inbound.DROP, s.classify(main, null, 0))
+        // Find Device from the processor that is not shown is read too
+        assertEquals(Inbound.READ, s.classify(backup, "/findDevice", 0))
+    }
+
+    @Test
+    fun anAddressTypedWithLeadingZerosIsTheSameAddress() {
+        assertEquals("192.168.1.10", canonicalIpv4(" 192.168.001.010 "))
+        assertEquals("10.0.0.1", canonicalIpv4("10.0.0.1"))
+        assertEquals("not.an.ip.address", canonicalIpv4("not.an.ip.address"))
+        assertEquals("1.2.3", canonicalIpv4("1.2.3"))
+
+        val s = ProcessorSelector(timeout).also { it.setAddresses("010.000.000.001", "10.0.0.002") }
+        assertTrue(s.paired)
+        assertEquals(Processor.MAIN, s.processorOf("10.0.0.1"))
+        assertEquals(Processor.BACKUP, s.processorOf("10.0.0.2"))
+        val same = ProcessorSelector(timeout).also { it.setAddresses("10.0.0.1", "010.0.0.1") }
+        assertFalse("the main's own address, written another way, is no backup", same.paired)
+    }
+
+    @Test
+    fun aLostHeartbeatDoesNotMakeAProcessorThatStillTalksLookGone() {
+        // The link between the two is cut: both are alone, both reach the tablet.
+        // The main's heartbeat and its /remote/pair are lost once; its other
+        // messages (the channel list, the map's revision) still arrive.
+        val s = selector()
+        var t = 0L
+        while (t <= 30000L) {
+            val lostThisTime = t == 10000L
+            if (!lostThisTime) s.onPair(Processor.MAIN, PairStatus("main", "alone", false, -1, "x"), t)
+            s.classify(main, "/remote/channelList", t + 300)
+            s.classify(main, "/remote/map/rev", t + 1300)
+            s.onPair(Processor.BACKUP, PairStatus("backup", "alone", false, -1, "x"), t + 700)
+            assertNull("at ${t + 900}", s.evaluate(t + 900))
+            assertNull("at ${t + 1900}", s.evaluate(t + 1900))
+            t += 2000
+        }
+        assertEquals(Processor.MAIN, s.shown)
+    }
+
+    @Test
+    fun aMainStartedAgainDoesNotTakeTheTabletFromTheBackupThatSends() {
+        val s = selector()
+        // The backup carries the show and is shown
+        s.onPair(Processor.BACKUP, PairStatus("backup", "alone", false, -1, "x"), 0)
+        s.onGone(Processor.MAIN)
+        assertEquals(Processor.BACKUP, s.evaluate(10))
+        // The main is launched again: alone for a moment, then it follows
+        var t = 2000L
+        s.onPair(Processor.MAIN, PairStatus("main", "alone", false, -1, ""), t)
+        s.classify(backup, "/remote/heartbeat", t + 100)
+        assertNull(s.evaluate(t + 200))
+        s.onPair(Processor.MAIN, PairStatus("main", "following", true, -1, ""), t + 900)
+        s.onPair(Processor.BACKUP, PairStatus("backup", "leading", true, -1, ""), t + 950)
+        assertNull(s.evaluate(t + 1000))
+        assertEquals(Processor.BACKUP, s.shown)
     }
 
     @Test

@@ -92,7 +92,9 @@ fun NetworkTab(
     var ipAddressError by remember { mutableStateOf(false) }
     // The backup processor's address: blank is "one processor", anything else must be an address
     var backupIpAddressError by remember { mutableStateOf(false) }
-    val backupIsValid: (String) -> Boolean = { it.isBlank() || isValidIpAddress(it.trim()) }
+    val backupIsValid: (String) -> Boolean = {
+        it.isBlank() || (isValidIpAddress(it.trim()) && canonicalIpv4(it) != canonicalIpv4(ipAddress))
+    }
 
     // Check if any values have changed
     val hasChanges = incomingPort != originalIncomingPort ||

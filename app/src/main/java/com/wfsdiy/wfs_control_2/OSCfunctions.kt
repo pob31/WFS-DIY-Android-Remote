@@ -153,7 +153,9 @@ object ProcessorRouting {
 /** The backup's address when there is one that can be used: valid, and not the main's own. */
 fun backupAddressOrNull(context: Context, mainIpAddress: String): String? {
     val backup = loadBackupIpAddress(context).trim()
-    return if (backup.isNotEmpty() && isValidIpAddress(backup) && backup != mainIpAddress.trim()) backup else null
+    if (backup.isEmpty() || !isValidIpAddress(backup)) return null
+    val canonical = canonicalIpv4(backup)
+    return if (canonical != canonicalIpv4(mainIpAddress)) canonical else null
 }
 
 /**
@@ -1810,9 +1812,11 @@ fun isValidPort(port: String): Boolean {
     return portNumber != null && portNumber in 1..65535
 }
 
+// (made once: it is asked at every send)
+private val ipv4Regex = Regex("""^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$""")
+
 fun isValidIpAddress(ip: String): Boolean {
-    val ipRegex = Regex("""^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$""")
-    return ipRegex.matches(ip)
+    return ipv4Regex.matches(ip)
 }
 
 /**

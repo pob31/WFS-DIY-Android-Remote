@@ -32,6 +32,19 @@ data class PairStatus(
     val sending: Boolean get() = state == "alone" || state == "leading" || state == "bothSending"
 }
 
+/**
+ * An IPv4 address as the system writes one: "192.168.001.010" is "192.168.1.10". What
+ * arrives carries its sender in that form, and an address typed with leading zeros
+ * would otherwise be a stranger's. Anything that is not four numbers is returned as it is.
+ */
+fun canonicalIpv4(text: String): String {
+    val parts = text.trim().split(".")
+    if (parts.size != 4) return text.trim()
+    val numbers = parts.map { it.toIntOrNull() ?: return text.trim() }
+    if (numbers.any { it !in 0..255 }) return text.trim()
+    return numbers.joinToString(".")
+}
+
 object PairProtocol {
     const val PAIR_ADDRESS = "/remote/pair"
 
@@ -135,6 +148,22 @@ object PairProtocol {
             getPaddedBytes(status.role) + getPaddedBytes(status.state) +
             (if (status.linked) 1 else 0).toBytesBigEndian() + status.inStep.toBytesBigEndian() +
             getPaddedBytes(status.alarm)
+}
+
+/**
+ * What to call the processor at each of the two addresses: what it says it is ("main",
+ * "backup"), so that two addresses typed the wrong way round still read true. One that
+ * says nothing is the other one's opposite; two that say the same, or nothing, are
+ * called by their place in the settings.
+ */
+fun rolesBySlot(mainSays: String?, backupSays: String?): Pair<String, String> {
+    fun opposite(role: String) = if (role == "main") "backup" else "main"
+    return when {
+        mainSays != null && backupSays != null && mainSays != backupSays -> mainSays to backupSays
+        mainSays != null && backupSays == null -> mainSays to opposite(mainSays)
+        mainSays == null && backupSays != null -> opposite(backupSays) to backupSays
+        else -> "main" to "backup"
+    }
 }
 
 /** A command of the pair offered on the tablet, for one of the two processors. */
@@ -252,32 +281,41 @@ class ProcessorSelector(private val timeoutMs: Long) {
 
     /** The addresses of the settings. A backup address that is blank, or the main's own, is none. */
     fun setAddresses(main: String, backup: String) {
-        val backupOrNone = if (backup.isBlank() || backup.trim() == main.trim()) "" else backup.trim()
-        if (main.trim() == mainAddress && backupOrNone == backupAddress) return
-        mainAddress = main.trim()
+        val mainAs = canonicalIpv4(main)
+        val backupAs = canonicalIpv4(backup)
+        val backupOrNone = if (backup.isBlank() || backupAs == mainAs) "" else backupAs
+        if (mainAs == mainAddress && backupOrNone == backupAddress) return
+        mainAddress = mainAs
         backupAddress = backupOrNone
         links.values.forEach { it.forget() }
         shown = Processor.MAIN
     }
 
-    fun processorOf(sender: String): Processor? = when {
-        sender == mainAddress -> Processor.MAIN
-        paired && sender == backupAddress -> Processor.BACKUP
-        else -> null
+    fun processorOf(sender: String): Processor? {
+        val from = canonicalIpv4(sender)
+        return when {
+            from == mainAddress -> Processor.MAIN
+            paired && from == backupAddress -> Processor.BACKUP
+            else -> null
+        }
     }
 
     /**
      * What to do with a datagram from [sender] whose address is [address] (see
      * PairProtocol.addressOf). The handshake and /remote/pair of either processor
-     * count as hearing it.
+     * count as hearing it, and so does anything else it sends.
      */
     fun classify(sender: String, address: String?, nowMs: Long): Inbound {
         if (!paired) return Inbound.READ
-        val processor = processorOf(sender)
-            ?: return if (address == "/findDevice") Inbound.READ else Inbound.DROP
+        // Find Device is this tablet's own business, whoever asks, a processor that holds included
+        if (address == "/findDevice") return Inbound.READ
+        val processor = processorOf(sender) ?: return Inbound.DROP
         if (address == null) return Inbound.DROP
 
-        if (PairProtocol.isHandshake(address) && address != "/remote/disconnect")
+        // Anything a processor says is hearing it, not its handshake alone: one that
+        // sends says a dozen things between two heartbeats, and a heartbeat lost on
+        // the way must not make it look gone
+        if (address != "/remote/disconnect")
             link(processor).note(nowMs, timeoutMs)
 
         return when {

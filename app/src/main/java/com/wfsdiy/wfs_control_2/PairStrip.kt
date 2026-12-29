@@ -3,6 +3,9 @@ package com.wfsdiy.wfs_control_2
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,8 +51,14 @@ fun PairStrip(
 
     var pending by remember { mutableStateOf<PairCommand?>(null) }
 
+    // Called what it says it is: two addresses typed the wrong way round still read true
+    val roles = rolesBySlot(state.main.status?.role, state.backup.status?.role)
+
     @Composable
-    fun nameOf(processor: Processor) = loc(if (processor == Processor.MAIN) "remote.pair.main" else "remote.pair.backup")
+    fun nameOf(processor: Processor): String {
+        val role = if (processor == Processor.MAIN) roles.first else roles.second
+        return loc(if (role == "main") "remote.pair.main" else "remote.pair.backup")
+    }
 
     @Composable
     fun wordOf(command: String) = loc(when (command) {
@@ -81,14 +90,8 @@ fun PairStrip(
         )
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(0xFF1C1C1C))
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    @Composable
+    fun Chips() {
         for (processor in Processor.values()) {
             val of = state.of(processor)
             val status = of.status
@@ -117,6 +120,10 @@ fun PairStrip(
             }
         }
 
+    }
+
+    @Composable
+    fun RowScope.NoteAndCommands() {
         // What to know: the alarm of the one shown, else the other one's, else whether the two agree
         val shown = state.of(state.shown).status
         val other = state.of(state.shown.other()).status
@@ -153,6 +160,39 @@ fun PairStrip(
                     fontSize = 12.sp,
                     maxLines = 1
                 )
+            }
+        }
+    }
+
+    // One row where there is room for it (a tablet), two on a narrow screen: the alarm
+    // is a sentence, and the buttons must stay whole
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF1C1C1C))
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+    ) {
+        if (maxWidth >= 840.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Chips()
+                NoteAndCommands()
+            }
+        } else {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) { Chips() }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) { NoteAndCommands() }
             }
         }
     }

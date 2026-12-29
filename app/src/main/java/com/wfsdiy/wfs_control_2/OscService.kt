@@ -124,6 +124,9 @@ class OscService : Service() {
     private val _pairState = MutableStateFlow(PairState())
     val pairState: StateFlow<PairState> = _pairState.asStateFlow()
     private var pairWatchJob: kotlinx.coroutines.Job? = null
+    // The map's assembler belongs to the loop that processes what arrives: a change of
+    // the processor shown, decided on another thread, asks that loop to empty it
+    @Volatile private var mapResetPending = false
 
     // Protocol version the server reported in its v2 ping (0 = not yet known, 1 = legacy
     // server that sent a version-less ping). Used by the UI to flag a mismatch.
@@ -1238,14 +1241,21 @@ class OscService : Service() {
      * dropped (two that both send would otherwise each write over the other).
      */
     private fun routeDatagram(data: ByteArray, sender: String): Boolean {
+        if (mapResetPending) {
+            mapResetPending = false
+            mapAssembler.reset()
+            lastMapRequestMs = 0L
+        }
+
         val now = SystemClock.elapsedRealtime()
-        val address = PairProtocol.addressOf(data)
         var verdict: Inbound
         var processor: Processor?
         var newlyShown: Processor?
+        var address: String?
 
         synchronized(selector) {
             if (!selector.paired) return true
+            address = PairProtocol.addressOf(data)
             verdict = selector.classify(sender, address, now)
             processor = selector.processorOf(sender)
             val from = processor
@@ -1257,12 +1267,16 @@ class OscService : Service() {
                 }
             }
             newlyShown = selector.evaluate(now)
+            // With the choice, under the same lock: two changes decided at once on two
+            // threads must leave the answers going to the one that is shown
+            newlyShown?.let { ProcessorRouting.shown = it }
             publishPairState(now)
         }
 
         val from = processor
-        if (verdict == Inbound.STANDBY && from != null && from != _pairState.value.shown) {
-            // The handshake of the one that is not shown: answered straight to it
+        if (verdict == Inbound.STANDBY && from != null) {
+            // The handshake of the one that was not shown when this arrived: answered
+            // straight to it, whichever is shown by now (/remote/pair has no answer)
             PairProtocol.standbyAnswer(data)?.let { answer -> sendToProcessor(from, answer) }
         }
 
@@ -1298,7 +1312,10 @@ class OscService : Service() {
                 val now = SystemClock.elapsedRealtime()
                 val newlyShown = synchronized(selector) {
                     if (!selector.paired) null
-                    else selector.evaluate(now).also { publishPairState(now) }
+                    else selector.evaluate(now).also {
+                        if (it != null) ProcessorRouting.shown = it
+                        publishPairState(now)
+                    }
                 }
                 newlyShown?.let { onShownProcessorChanged(it) }
             }
@@ -1313,7 +1330,6 @@ class OscService : Service() {
      */
     private fun onShownProcessorChanged(shown: Processor) {
         android.util.Log.i("OscService", "The processor that sends is now the $shown one")
-        ProcessorRouting.shown = shown
         _connectionState.value = RemoteConnectionState.DISCONNECTED
         connectionTimeoutJob?.cancel()
         resyncJob?.cancel()
@@ -1323,14 +1339,18 @@ class OscService : Service() {
         inventoryFromCurrentConnection = false
         _visState.value = VisualisationState()
         _serverProtocolVersion.value = 0
-        mapAssembler.reset()
-        lastMapRequestMs = 0L
+        mapResetPending = true
         _mapGeometry.value = MapGeometry()
         _compositePositions.value = emptyMap()
         _samplerPlaying.value = emptyMap()
-        // Our own /remote/disconnect: the nudge of the heartbeat handler is not needed
-        rehandshakeNudged = true
+        // The other processor counts its dumps from its own start: the numbers of the one before mean nothing
+        currentDumpSeq = -1
+        lastFullResyncRequestedSeq = -1
         sendToProcessor(shown, PairProtocol.disconnectBytes())
+        // One datagram, which can be lost: heartbeats that then go on with no ping are
+        // what the heartbeat handler's own nudge is for. Armed again from now.
+        serverStartedAtMs = SystemClock.elapsedRealtime()
+        rehandshakeNudged = false
     }
 
     private fun startConnectionTimeoutMonitor() {
